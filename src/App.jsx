@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { classify, filesFromDrop, fmtSize, naturalSort } from './lib/files.js';
+import { MAX_VENDORS, safeName, folderFor, hasMaster, canPickFolder, rootFolderOf, pickDestination, buildPacks, writePacks, zipPacks } from './lib/vendors.js';
 
 const Icon = ({ d, size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -27,8 +28,17 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [outName, setOutName] = useState('Combined.pdf');
   const [showPreview, setShowPreview] = useState(true);
+  const [vendors, setVendors] = useState(() => {
+    try { const v = JSON.parse(localStorage.getItem('vendors')); if (Array.isArray(v)) return Array.from({ length: MAX_VENDORS }, (_, i) => v[i] || ''); } catch { /* ignore */ }
+    return Array(MAX_VENDORS).fill('');
+  });
+  const [folderName, setFolderName] = useState('');
+  const [packBusy, setPackBusy] = useState(null); // {text, done, total}
+  const [packRes, setPackRes] = useState(null);
   const fileInput = useRef(null);
   const dirInput = useRef(null);
+
+  useEffect(() => { localStorage.setItem('vendors', JSON.stringify(vendors)); }, [vendors]);
 
   useEffect(() => {
     if (theme) document.documentElement.setAttribute('data-theme', theme);
@@ -49,6 +59,9 @@ export default function App() {
 
   const addFiles = useCallback(async (files) => {
     const { items: added, rejected } = classify(files);
+    const rf = rootFolderOf(files);
+    if (rf) setFolderName(rf);
+    setPackRes(null);
     setItems((cur) => {
       const seen = new Set(cur.map((x) => `${x.name}|${x.size}`));
       const fresh = added.filter((x) => !seen.has(`${x.name}|${x.size}`));
@@ -103,6 +116,34 @@ export default function App() {
     }
     setBusy(null);
   };
+  const activeVendors = vendors.map((v) => safeName(v)).filter(Boolean);
+  const dupes = new Set(activeVendors.map((v) => v.toLowerCase())).size !== activeVendors.length;
+  const runPacks = async () => {
+    setPackRes(null);
+    let dir = null;
+    try {
+      dir = await pickDestination(); // must happen on the click, before the long conversion
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      setPackRes({ fatal: 'Could not open the folder picker: ' + (e.message || e) });
+      return;
+    }
+    setPackBusy({ text: 'Starting', done: 0, total: 1 });
+    try {
+      const packs = await buildPacks({
+        items, folder: safeName(folderName), vendors: activeVendors,
+        onProgress: (v, nv, vendor, done, total, n) => setPackBusy({ text: `${vendor} (${v + 1}/${nv}): ${n}`, done: v * total + done, total: nv * total }),
+      });
+      let saved = 'zip', zipUrl = null;
+      if (dir) { await writePacks(dir, packs); saved = dir.name; }
+      else zipUrl = URL.createObjectURL(await zipPacks(packs));
+      setPackRes({ packs, saved, zipUrl });
+    } catch (e) {
+      setPackRes({ fatal: e.message || String(e) });
+    }
+    setPackBusy(null);
+  };
+
   useEffect(() => () => result?.url && URL.revokeObjectURL(result.url), [result?.url]);
 
   const counts = { docx: items.filter((x) => x.kind === 'docx').length, xlsx: items.filter((x) => x.kind === 'xlsx').length };
@@ -188,6 +229,34 @@ export default function App() {
               </section>
             )}
 
+            {items.length > 0 && (
+              <section className="card">
+                <div className="cardhead">
+                  <b>Vendor folders</b>
+                  <span className="muted">In file names, "Master" is replaced by each vendor. One folder per vendor with its own combined, indexed PDF. Blank fields are skipped.</span>
+                </div>
+                <div className="vgrid">
+                  <label className="vfield wide">Folder name <input value={folderName} onChange={(e) => setFolderName(e.target.value)} placeholder="Name of the dragged folder" spellCheck="false" /></label>
+                  {vendors.map((v, i) => (
+                    <label key={i} className="vfield">Vendor {i + 1} <input value={v} onChange={(e) => setVendors((c) => c.map((x, k) => (k === i ? e.target.value : x)))} spellCheck="false" /></label>
+                  ))}
+                </div>
+                {activeVendors.length > 0 && safeName(folderName) && (
+                  <div className="muted vprev">Will create: {activeVendors.slice(0, 3).map((v) => folderFor(folderName, v)).join(', ')}{activeVendors.length > 3 ? ` and ${activeVendors.length - 3} more` : ''}</div>
+                )}
+                {!hasMaster(items) && <div className="notice">No file name contains "Master", so every vendor's PDF will have the same file names.</div>}
+                {dupes && <div className="notice">Two vendor names are the same. They would write to the same folder.</div>}
+                {!canPickFolder() && <div className="notice">This browser cannot save into a folder directly, so you will get one ZIP with the vendor folders inside. Chrome or Edge saves them straight to a folder.</div>}
+                <div className="actions">
+                  <button className="pastel lav big" disabled={!!packBusy || !!busy || !activeVendors.length || !safeName(folderName) || dupes} onClick={runPacks}>
+                    {packBusy ? 'Creating...' : `Create ${activeVendors.length || ''} vendor folder${activeVendors.length === 1 ? '' : 's'}`}
+                  </button>
+                </div>
+                {packBusy && <div className="progress"><div style={{ width: `${(packBusy.done / Math.max(1, packBusy.total)) * 100}%` }} /><span>{packBusy.text}</span></div>}
+                {packRes && <PackResult res={packRes} />}
+              </section>
+            )}
+
             {result && <Result result={result} showPreview={showPreview} setShowPreview={setShowPreview} />}
           </div>
         )}
@@ -228,6 +297,23 @@ function Result({ result, showPreview, setShowPreview }) {
   );
 }
 
+function PackResult({ res }) {
+  if (res.fatal) return <div className="err pad">Failed: {res.fatal}</div>;
+  return (
+    <div className="pad">
+      <div>{res.saved === 'zip' ? 'Vendor folders are ready in a ZIP.' : `Saved into the folder "${res.saved}".`}
+        {res.zipUrl && <a className="pastel mint dl" style={{ marginLeft: 8 }} href={res.zipUrl} download="Vendor_folders.zip"><Icon d={I.dl} size={14} /> Download ZIP</a>}</div>
+      <table className="res">
+        <thead><tr><th>Folder</th><th>Pages</th><th>Notes</th></tr></thead>
+        <tbody>{res.packs.map((p) => {
+          const bad = p.results.filter((r) => r.error);
+          return <tr key={p.dir} className={!p.bytes || bad.length ? 'bad' : ''}><td>{p.dir}/{p.fileName}</td><td>{p.bytes ? p.totalPages : '-'}</td><td>{!p.bytes ? 'Nothing converted' : bad.length ? `${bad.length} file(s) failed: ${bad.map((r) => r.name).join(', ')}` : 'OK'}</td></tr>;
+        })}</tbody>
+      </table>
+    </div>
+  );
+}
+
 function Help() {
   return (
     <div className="content narrow">
@@ -238,6 +324,7 @@ function Help() {
         <p><b>Word.</b> Each document uses the page size and orientation saved in the file. Headings, paragraphs, lists, tables, images (PNG/JPEG) and hyperlinks are reproduced. Layout is clean and readable, not a pixel copy of Word.</p>
         <p><b>Excel.</b> Each visible sheet is fitted to one page wide. Portrait or landscape is chosen per sheet, whichever gives the larger text. Fills, fonts, borders, merged cells, wrapping and images placed inside the used range are kept. Print area and repeated title rows are honoured if the sheet defines them.</p>
         <p><b>Index.</b> Page 1 lists every file with its page range. Each row is a link, and the PDF also gets bookmarks. Every page has a Back to index link, the file name and the page number in the footer.</p>
+        <p><b>Vendor folders.</b> Enter up to 7 vendors. In file names "Master" is replaced by each vendor. The app creates BHQ_foldername_vendor folders, each with one combined PDF, in the folder you pick (Chrome or Edge) or in a ZIP.</p>
         <p><b>Not supported.</b> .doc and .xls (old formats), charts and text boxes, password protected files, tracked-change views.</p>
       </section>
     </div>

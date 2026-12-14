@@ -29,7 +29,12 @@ export async function filesFromDrop(dt) {
   const out = [];
   const entries = [...(dt.items || [])].map((i) => (i.kind === 'file' && i.webkitGetAsEntry ? i.webkitGetAsEntry() : null));
   if (entries.some(Boolean)) {
-    for (const e of entries) if (e) await walk(e, out);
+    for (const e of entries) {
+      if (!e) continue;
+      const before = out.length;
+      await walk(e, out);
+      if (e.isDirectory) for (let k = before; k < out.length; k++) out[k].rootFolder = e.name; // remember the dragged folder's name
+    }
     return out;
   }
   return [...dt.files];

@@ -78,3 +78,10 @@ h1 { font-size: 18px; margin: 0; } .crumb { color: var(--muted); }
 .prose p { margin: 0 0 9px; color: var(--text2); } .prose b { color: var(--text); }
 
 @media (max-width: 760px) { .sidebar { width: 56px; } .brand div, .sidebar button span, .section, .vtabs, .sidebar nav button { font-size: 0; } .sidebar button svg { font-size: 13px; } .drop { flex-direction: column; align-items: flex-start; } }
+
+.vgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px 8px;padding:8px 12px}
+.vfield{display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted,#898781)}
+.vfield.wide{grid-column:1/-1}
+.vfield input{padding:5px 7px;border:1px solid var(--line,#e1e0d9);border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:13px}
+.vprev{padding:0 12px 6px;font-size:12px}
+@media(max-width:800px){.vgrid{grid-template-columns:repeat(2,1fr)}}
