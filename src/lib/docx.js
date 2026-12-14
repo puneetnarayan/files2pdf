@@ -1,7 +1,7 @@
 // Word (.docx) -> PDF pages, reading the document's own formatting (styles, spacing, tabs, tables, sections,
 // headers/footers) and laying it out with Word-compatible font metrics.
 import JSZip from 'jszip';
-import { A4, hex } from './pdfKit.js';
+import { A4, hex, MIN_MARGIN } from './pdfKit.js';
 import { famFor } from './fonts.js';
 import { layoutParagraph, drawLine } from './layout.js';
 import { loadPackage, buildStyles, buildNumbering, Parser, parseSect, child, attr } from './docxParse.js';
@@ -64,16 +64,17 @@ async function loadImages(doc, pkg, partDoc, rels, warnings) {
 }
 
 // ---------- paragraph / table layout ----------
+let FS = 1; // font scale for the current render attempt (shrunk slightly to avoid a trailing blank page)
 const runObj = (r) => ({
   fam: famFor(r.font || 'Times New Roman'), b: r.b, i: r.i, u: r.u, s: r.s, color: r.color,
-  highlight: r.highlight, shade: r.shade, size: r.vert ? (r.size || 10) * 0.65 : r.size || 10,
-  raise: r.vert === 'sup' ? (r.size || 10) * 0.35 : r.vert === 'sub' ? -(r.size || 10) * 0.14 : 0,
+  highlight: r.highlight, shade: r.shade, size: (r.vert ? (r.size || 10) * 0.65 : r.size || 10) * FS,
+  raise: (r.vert === 'sup' ? (r.size || 10) * 0.35 : r.vert === 'sub' ? -(r.size || 10) * 0.14 : 0) * FS,
 });
 
 function layoutPara(env, b, areaW, fields) {
   const e = b.eff;
   const ind = e.ind || {};
-  let runs = b.runs.map((r) => (r.field ? { ...r, field: undefined, text: fields[r.field] ?? '1' } : r));
+  let runs = b.runs.map((r) => { const o = r.field ? { ...r, field: undefined, text: fields[r.field] ?? '1' } : r; return FS === 1 || !o.size ? o : { ...o, size: o.size * FS, raise: (o.raise || 0) * FS }; });
   if (b.label) {
     const lo = runObj(b.label.r);
     const lead = [{ ...lo, text: b.label.text }];
@@ -319,6 +320,8 @@ class Flow {
     this.bottom = Math.max(s.bottom, fh ? s.footer + fh : 0);
   }
   newPage(explicit, firstOfSection = false) {
+    if (this.pages.length) this.pages[this.pages.length - 1].ink = !!this.inkPage;
+    this.inkPage = false;
     this.recalcBounds(firstOfSection);
     this.page = this.env.doc.addPage([this.sec.w, this.sec.h]);
     this.pages.push({ page: this.page, secIdx: this.secIdx, first: firstOfSection });
@@ -348,6 +351,7 @@ class Flow {
     const sp = e.sp || {};
     const lines = layoutPara(this.env, b, this.areaW, this.env.bodyFields);
     const n = lines.length;
+    if (b.label || (b.anchors && b.anchors.length) || b.runs.some((r) => r.img || (r.text && r.text.trim()))) this.inkPage = true;
     let before = sp.before || 0;
     let after = sp.after || 0;
     if (prev && prev.type === 'p' && e.ctx && prev.styleId === b.styleId) before = 0;
@@ -407,6 +411,7 @@ class Flow {
   }
 
   placeTable(t) {
+    this.inkPage = true;
     const lay = layoutTable(this.env, t, this.areaW, this.env.bodyFields);
     const x0 = this.sec.left + lay.x;
     const rows = lay.rows;
@@ -472,7 +477,25 @@ class Flow {
 }
 
 // ---------- main ----------
-export async function renderDocx({ doc, fb }, arrayBuffer) {
+export async function renderDocx(ctx, arrayBuffer) {
+  const { doc } = ctx;
+  let res, shrunk = false;
+  for (const fs of [1, 0.97, 0.94, 0.91]) {
+    const before = doc.getPageCount();
+    FS = fs;
+    res = await renderDocxOnce(ctx, arrayBuffer);
+    const added = doc.getPageCount() - before;
+    if (!res.trailingBlank) { shrunk = fs < 1; break; }
+    if (fs === 0.91) { doc.removePage(doc.getPageCount() - 1); res.pages = added - 1; shrunk = true; break; } // still blank: drop it
+    for (let i = 0; i < added; i++) doc.removePage(doc.getPageCount() - 1);
+  }
+  FS = 1;
+  if (shrunk) res.warnings.push('Font size was reduced slightly to avoid a blank trailing page.');
+  delete res.trailingBlank;
+  return res;
+}
+
+async function renderDocxOnce({ doc, fb }, arrayBuffer) {
   const warnings = [];
   const zip = await JSZip.loadAsync(arrayBuffer);
   const pkg = await loadPackage(zip);
@@ -497,6 +520,7 @@ export async function renderDocx({ doc, fb }, arrayBuffer) {
   const finalSect = child(body, 'sectPr');
   parser.sections.push(finalSect ? parseSect(finalSect) : DEFAULT_SECT);
   const secs = parser.sections;
+  for (const s of secs) { s.top = Math.max(s.top, MIN_MARGIN); s.bottom = Math.max(s.bottom, MIN_MARGIN); s.left = Math.max(s.left, MIN_MARGIN); s.right = Math.max(s.right, MIN_MARGIN); }
   if (secs.some((s) => s.cols > 1)) warnings.push('Multi-column layout is shown as a single column.');
 
   // headers and footers
@@ -528,6 +552,7 @@ export async function renderDocx({ doc, fb }, arrayBuffer) {
   const flow = new Flow(env);
   flow.startSection(0);
   flow.placeBlocks(blocks);
+  flow.pages[flow.pages.length - 1].ink = !!flow.inkPage;
   const N = flow.pages.length;
 
   // headers / footers with real page numbers
@@ -549,6 +574,7 @@ export async function renderDocx({ doc, fb }, arrayBuffer) {
   const kinds = new Set(flow.pages.map((p) => secs[p.secIdx].landscape));
   return {
     pages: N,
+    trailingBlank: N > 1 && !flow.pages[N - 1].ink,
     orientation: kinds.size > 1 ? 'Mixed' : [...kinds][0] ? 'Landscape' : 'Portrait',
     warnings: [...new Set(warnings)],
   };

@@ -5,7 +5,8 @@ import { FontBook } from './fonts.js';
 
 export const A4 = [595.28, 841.89];
 // Margins in points for pages we design ourselves (index, Excel). Word pages use the document's own margins.
-export const MARGINS = { left: 72, top: 40, right: 40, bottom: 48 };
+export const MIN_MARGIN = 46.8; // 0.65 in, the smallest margin on any page
+export const MARGINS = { left: 72, top: 47, right: 47, bottom: 52 };
 export const FOOTER_SIZE = 8;
 
 export function hex(h) {

@@ -1,6 +1,6 @@
 // Orchestrates the whole job: convert each file in order, add the clickable index, bookmarks and footers.
 import { PDFName, PDFHexString } from 'pdf-lib';
-import { A4, MARGINS, FOOTER_SIZE, createDoc, hex, addPageLink, tick } from './pdfKit.js';
+import { A4, MARGINS, MIN_MARGIN, FOOTER_SIZE, createDoc, hex, addPageLink, tick } from './pdfKit.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (d) => `${String(d.getDate()).padStart(2, '0')}-${MONTHS[d.getMonth()]}-${d.getFullYear()}`;
@@ -148,27 +148,27 @@ export async function convertAll(files, { onProgress = () => {}, outputName = 'C
   // ---- bookmarks ----
   addOutline(doc, [{ title: 'Index', page: idxPages[0] }, ...ok.map((r) => ({ title: r.name, page: doc.getPage(r.start) }))]);
 
-  // ---- footers: filename + page number on the right (8 pt), link back to index on the left ----
+  // ---- footers (8 pt): filename on the left, page x of y on the right; 'Back to index' link at top right ----
   const labelFor = new Array(total).fill('Index');
   for (const r of ok) for (let p = r.start; p < r.start + r.pages; p++) labelFor[p] = r.name;
   const pages = doc.getPages();
   pages.forEach((pg, p) => {
     const { width } = pg.getSize();
-    const right = width - MARGINS.right;
+    const right = width - MIN_MARGIN;
     const pageTxt = `Page ${p + 1} of ${total}`;
     const pw = F(fb).widthOfTextAtSize(pageTxt, FOOTER_SIZE);
-    const gap = 14;
     const maxName = (width - MARGINS.left - MARGINS.right) * 0.62;
     const name = ellipsize(F(fb), labelFor[p], FOOTER_SIZE, maxName);
     const nw = F(fb).widthOfTextAtSize(name, FOOTER_SIZE);
     const base = 24;
     pg.drawText(pageTxt, { x: right - pw, y: base, size: FOOTER_SIZE, font: F(fb), color: hex('#444444') });
-    pg.drawText(name, { x: right - pw - gap - nw, y: base, size: FOOTER_SIZE, font: F(fb), color: hex('#444444') });
+    pg.drawText(name, { x: MIN_MARGIN, y: base, size: FOOTER_SIZE, font: F(fb), color: hex('#444444') });
     if (p >= nIdx) {
       const t = 'Back to index';
       const tw = F(fb).widthOfTextAtSize(t, FOOTER_SIZE);
-      pg.drawText(t, { x: MARGINS.left, y: base, size: FOOTER_SIZE, font: F(fb), color: hex('#1F4E96') });
-      addPageLink(doc, pg, [MARGINS.left, base - 2, MARGINS.left + tw, base + FOOTER_SIZE + 1], idxPages[0]);
+      const ty = pg.getSize().height - 26;
+      pg.drawText(t, { x: right - tw, y: ty, size: FOOTER_SIZE, font: F(fb), color: hex('#1F4E96') });
+      addPageLink(doc, pg, [right - tw, ty - 2, right, ty + FOOTER_SIZE + 1], idxPages[0]);
     }
   });
 

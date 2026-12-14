@@ -2,7 +2,7 @@
 import ExcelJS from 'exceljs/dist/exceljs.min.js';
 import { SSF } from 'xlsx';
 import JSZip from 'jszip';
-import { A4, hex } from './pdfKit.js';
+import { A4, hex, MIN_MARGIN } from './pdfKit.js';
 import { famFor } from './fonts.js';
 import { layoutParagraph, drawLine } from './layout.js';
 
@@ -209,12 +209,12 @@ export async function renderXlsx({ doc, fb }, buffer) {
         const pr = parts(str);
         const size = 9;
         const [pw, ph] = [h.page.getWidth(), h.page.getHeight()];
-        const y = isFooter ? h.m.footer * 72 : ph - h.m.header * 72 - size;
+        const y = isFooter ? Math.max(h.m.footer * 72, 36) : ph - h.m.header * 72 - size;
         for (const k of ['L', 'C', 'R']) {
           const t = expand(pr[k], h).replace(/[^\x20-\x7E]/g, '').trim();
           if (!t) continue;
           const w = font.widthOfTextAtSize(t, size);
-          const x = k === 'L' ? h.m.left * 72 : k === 'R' ? pw - h.m.right * 72 - w : (pw - w) / 2;
+          const x = k === 'L' ? Math.max(h.m.left * 72, MIN_MARGIN) : k === 'R' ? pw - Math.max(h.m.right * 72, MIN_MARGIN) - w : (pw - w) / 2;
           h.page.drawText(t, { x, y, size, font, color: hex('#000000') });
         }
       }
@@ -262,7 +262,7 @@ export async function renderXlsx({ doc, fb }, buffer) {
     // Follow the workbook's own page setup: paper, orientation, margins, scale / fit-to-width.
     const ps = ws.pageSetup || {};
     const mg = { ...EXCEL_MARGIN_DEFAULT, ...(ps.margins || {}) };
-    const M = { left: mg.left * 72, right: mg.right * 72, top: mg.top * 72, bottom: mg.bottom * 72 };
+    const M = { left: Math.max(MIN_MARGIN, mg.left * 72), right: Math.max(MIN_MARGIN, mg.right * 72), top: Math.max(MIN_MARGIN, mg.top * 72), bottom: Math.max(MIN_MARGIN, mg.bottom * 72) };
     const base = PAPER[ps.paperSize] || A4;
     const landscape = ps.orientation === 'landscape';
     const size = landscape ? [base[1], base[0]] : [base[0], base[1]];
