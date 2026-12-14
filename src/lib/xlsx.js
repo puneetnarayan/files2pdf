@@ -2,11 +2,14 @@
 import ExcelJS from 'exceljs/dist/exceljs.min.js';
 import { SSF } from 'xlsx';
 import JSZip from 'jszip';
-import { A4, MARGINS, LINE_H, hex } from './pdfKit.js';
-import { layoutRuns, drawLine } from './layout.js';
+import { A4, hex } from './pdfKit.js';
+import { famFor } from './fonts.js';
+import { layoutParagraph, drawLine } from './layout.js';
 
 const PX = 0.75; // px -> pt
-const FONT_FIT = 0.92; // DejaVu Condensed is a little wider than Calibri
+// Excel paperSize codes -> [width, height] in points (portrait). Unknown codes fall back to A4.
+const PAPER = { 1: [612, 792], 3: [792, 1224], 5: [612, 1008], 7: [522, 756], 8: [841.89, 1190.55], 9: A4, 11: [419.53, 595.28], 66: [1190.55, 1683.78] };
+const EXCEL_MARGIN_DEFAULT = { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, footer: 0.3, header: 0.3 };
 const PAD = 2.5;
 const MIN_SCALE_WARN = 0.5;
 const BORDER_W = { hair: 0.25, thin: 0.5, dotted: 0.5, dashed: 0.5, dashDot: 0.5, dashDotDot: 0.5, medium: 1, mediumDashed: 1, mediumDashDot: 1, mediumDashDotDot: 1, slantDashDot: 1, double: 1, thick: 1.75 };
@@ -154,13 +157,19 @@ async function readAbsoluteImages(zip) {
 }
 
 // ---------- main ----------
-export async function renderXlsx({ doc, fonts }, buffer) {
+export async function renderXlsx({ doc, fb }, buffer) {
   const warnings = [];
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
   const col = makeColor(await readTheme(buffer));
-  const absImages = await readAbsoluteImages(await JSZip.loadAsync(buffer));
+  const zip = await JSZip.loadAsync(buffer);
+  const absImages = await readAbsoluteImages(zip);
+  const stylesXml = zip.file('xl/styles.xml') ? await zip.file('xl/styles.xml').async('string') : '';
+  const fams = new Set(['carlito']);
+  for (const m of stylesXml.matchAll(/<name val="([^"]+)"/g)) fams.add(famFor(m[1]));
+  await Promise.all([...fams].map((f) => fb.ensure(f)));
   const orientations = new Set();
+  const hfPages = []; // {page, ws, idx, margins}
   let totalPages = 0;
   let sheetsDone = 0;
 
@@ -174,7 +183,43 @@ export async function renderXlsx({ doc, fonts }, buffer) {
     }
   }
   if (!sheetsDone) warnings.push('No visible sheet with content was found.');
+  drawHeadersFooters();
   return { pages: totalPages, orientation: orientations.size > 1 ? 'Mixed' : [...orientations][0] || '-', warnings: [...new Set(warnings)] };
+
+  function drawHeadersFooters() {
+    const font = fb.get('carlito', false, false);
+    const now = new Date();
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const expand = (t, h) => t
+      .replace(/&"[^"]*"/g, '').replace(/&\d+/g, '')
+      .replace(/&&/g, '\u0001').replace(/&P/gi, String(h.n)).replace(/&N/gi, String(hfPages.length))
+      .replace(/&F/gi, '').replace(/&A/gi, h.ws.name).replace(/&D/gi, `${pad2(now.getDate())}-${pad2(now.getMonth() + 1)}-${now.getFullYear()}`)
+      .replace(/&T/gi, `${pad2(now.getHours())}:${pad2(now.getMinutes())}`).replace(/&[A-Z]/gi, '').replace(/\u0001/g, '&');
+    const parts = (str) => {
+      const out = { L: '', C: '', R: '' };
+      let cur = 'C';
+      for (const seg of (str || '').split(/(&[LCR])/)) { if (/^&[LCR]$/.test(seg)) cur = seg[1]; else out[cur] += seg; }
+      return out;
+    };
+    hfPages.forEach((h, i) => {
+      h.n = i + 1;
+      const hf = h.ws.headerFooter || {};
+      for (const [str, isFooter] of [[hf.oddFooter, true], [hf.oddHeader, false]]) {
+        if (!str) continue;
+        const pr = parts(str);
+        const size = 9;
+        const [pw, ph] = [h.page.getWidth(), h.page.getHeight()];
+        const y = isFooter ? h.m.footer * 72 : ph - h.m.header * 72 - size;
+        for (const k of ['L', 'C', 'R']) {
+          const t = expand(pr[k], h).replace(/[^\x20-\x7E]/g, '').trim();
+          if (!t) continue;
+          const w = font.widthOfTextAtSize(t, size);
+          const x = k === 'L' ? h.m.left * 72 : k === 'R' ? pw - h.m.right * 72 - w : (pw - w) / 2;
+          h.page.drawText(t, { x, y, size, font, color: hex('#000000') });
+        }
+      }
+    });
+  }
 
   async function renderSheet(ws) {
     // ---- merges ----
@@ -214,15 +259,20 @@ export async function renderXlsx({ doc, fonts }, buffer) {
       cols.push({ c, w: cc.hidden ? 0 : Math.round(chars * 7 + 5) * PX });
     }
     const natural = cols.reduce((a, x) => a + x.w, 0) || 1;
-    const [pw, ph] = A4;
-    const wP = pw - MARGINS.left - MARGINS.right;
-    const wL = ph - MARGINS.left - MARGINS.right;
-    const sP = Math.min(1, wP / natural);
-    const sL = Math.min(1, wL / natural);
-    const landscape = sL > sP * 1.05;
-    const size = landscape ? [ph, pw] : [pw, ph];
-    const scale = landscape ? sL : sP;
+    // Follow the workbook's own page setup: paper, orientation, margins, scale / fit-to-width.
+    const ps = ws.pageSetup || {};
+    const mg = { ...EXCEL_MARGIN_DEFAULT, ...(ps.margins || {}) };
+    const M = { left: mg.left * 72, right: mg.right * 72, top: mg.top * 72, bottom: mg.bottom * 72 };
+    const base = PAPER[ps.paperSize] || A4;
+    const landscape = ps.orientation === 'landscape';
+    const size = landscape ? [base[1], base[0]] : [base[0], base[1]];
+    const availW = size[0] - M.left - M.right;
+    let scale = ps.fitToPage && ps.fitToWidth !== 0 ? Math.min(1, availW / natural) : (ps.scale || 100) / 100;
+    // Safeguard: never let columns run off the page (native Office would split them across pages).
+    if (natural * scale > availW) scale = availW / natural;
     if (scale < MIN_SCALE_WARN) warnings.push(`Sheet "${ws.name}" is very wide; it was shrunk to ${Math.round(scale * 100)}% to fit one page width, so text may be small.`);
+    const ox = ps.horizontalCentered ? Math.max(0, (availW - natural * scale) / 2) : 0;
+    const left = M.left + ox;
     const X = [];
     let acc = 0;
     for (const x of cols) { X.push(acc); acc += x.w * scale; }
@@ -252,26 +302,33 @@ export async function renderXlsx({ doc, fonts }, buffer) {
         const w = X[Math.min(cols.length, cIdx(spanC2) + 1)] - X[cIdx(spanC1)];
         const f = st.font || {};
         const al = st.alignment || {};
-        const fs = (f.size || 11) * scale * FONT_FIT;
+        const fs = (f.size || 11) * scale;
         const wrap = !!al.wrapText;
         const cellInfo = { c, r, text, w, x: X[cIdx(spanC1)], fill, bd, spanRows: mm ? mm.r2 - mm.r1 + 1 : 1, spanR2: mm ? mm.r2 : r,
-          fs, b: !!f.bold, i: !!f.italic, u: !!f.underline, color: col(f.color) || '#000000', wrap,
+          fs, fam: famFor(f.name || 'Calibri'), b: !!f.bold, i: !!f.italic, u: !!f.underline, color: col(f.color) || '#000000', wrap,
           h: al.horizontal || (num ? 'right' : bool ? 'center' : 'left'), v: al.vertical || 'bottom', indent: (al.indent || 0) * 6 * scale };
         if (text) {
           const avail = Math.max(4, w - 2 * PAD * scale - cellInfo.indent);
-          const runs = wrap
-            ? text.split(/\r?\n/).flatMap((t, i) => (i ? [{ br: true }, { text: t }] : [{ text: t }])).map((x) => (x.br ? x : { ...x, b: cellInfo.b, i: cellInfo.i, u: cellInfo.u, color: cellInfo.color }))
-            : [{ text, b: cellInfo.b, i: cellInfo.i, u: cellInfo.u, color: cellInfo.color }];
-          let lines = layoutRuns(fonts, runs, wrap ? avail : 1e6, fs);
-          if (!wrap && lines[0] && lines[0].w > avail) {
+          const mk = (t) => ({ text: t, fam: cellInfo.fam, b: cellInfo.b, i: cellInfo.i, u: cellInfo.u, color: cellInfo.color, size: cellInfo.fs });
+          const runs = wrap ? text.split(/\r?\n/).flatMap((t, i) => (i ? [{ br: true }, mk(t)] : [mk(t)])) : [mk(text)];
+          const align = cellInfo.h === 'right' ? 'right' : cellInfo.h === 'center' || cellInfo.h === 'centerContinuous' ? 'center' : 'left';
+          const lay = (rs, width, noWrap) => layoutParagraph(fb, rs, { width, left: 0, right: 0, first: 0, align, noWrap, emptySize: cellInfo.fs });
+          let lines = lay(runs, avail, !wrap);
+          if (!wrap) {
             // Overflow into empty cells on the right (like Excel) if left-aligned; otherwise shrink a little, then crop.
             let room = avail;
-            if (cellInfo.h === 'left') for (let k = spanC2 + 1; k <= b.c2 && !row.getCell(k).value; k++) room += cols[cIdx(k)].w * scale;
+            if (lines[0].w > avail && cellInfo.h === 'left') for (let k = spanC2 + 1; k <= b.c2 && !row.getCell(k).value; k++) room += cols[cIdx(k)].w * scale;
             if (lines[0].w > room) {
               const k = Math.max(0.8, room / lines[0].w);
-              if (k < 1) { cellInfo.fs = fs * k; lines = layoutRuns(fonts, runs, 1e6, cellInfo.fs); }
-              if (lines[0].w > room) lines = [cropLine(fonts, runs[0], room, cellInfo.fs)];
+              if (k < 1) { cellInfo.fs = fs * k; lines = lay([mk(text)].map((r) => ({ ...r, size: cellInfo.fs })), avail, true); }
+              if (lines[0].w > room) {
+                let t = text;
+                while (t.length > 1 && lay([{ ...mk(t), size: cellInfo.fs }], avail, true)[0].w > room) t = t.slice(0, -1);
+                lines = lay([{ ...mk(t), size: cellInfo.fs }], avail, true);
+              }
             }
+            const lw = lines[0].w;
+            lines[0].shift = align === 'right' ? Math.max(0, avail - lw) : align === 'center' ? Math.max(0, (avail - lw) / 2) : 0;
           }
           cellInfo.lines = lines;
           if (!mm || mm.r1 === mm.r2) need = Math.max(need, lines.reduce((a, l) => a + l.h, 0) + 2 * PAD * scale);
@@ -294,8 +351,8 @@ export async function renderXlsx({ doc, fonts }, buffer) {
 
     // ---- pagination ----
     const sheetPages = [];
-    const top = size[1] - MARGINS.top;
-    const bottom = MARGINS.bottom;
+    const top = size[1] - M.top;
+    const bottom = M.bottom;
     const pageH = top - bottom;
     const rowInfo = new Map(); // r -> {page, y(top)}
     let page, y, atTop;
@@ -304,7 +361,7 @@ export async function renderXlsx({ doc, fonts }, buffer) {
     const newPage = (repeat) => {
       page = doc.addPage(size);
       sheetPages.push(page);
-      page.drawText(`Sheet: ${ws.name}`.slice(0, 90), { x: MARGINS.left, y: size[1] - 24, size: 7.5, font: fonts.i, color: hex('#6B6B6B') });
+      hfPages.push({ page, ws, m: { left: mg.left, right: mg.right, header: mg.header, footer: mg.footer } });
       y = top; atTop = true;
       if (repeat && titleH < pageH * 0.4) for (const t of titleRows) { drawRow(t, page, y); y -= t.h; }
     };
@@ -343,7 +400,7 @@ export async function renderXlsx({ doc, fonts }, buffer) {
         const bytes = media.buffer instanceof Uint8Array ? media.buffer : new Uint8Array(media.buffer);
         const emb = /png/i.test(media.extension) ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
         const yTop = info.y - (tl.row - Math.floor(tl.row)) * info.h;
-        info.page.drawImage(emb, { x: MARGINS.left + xAt(tl.col), y: yTop - h, width: w, height: h });
+        info.page.drawImage(emb, { x: left + xAt(tl.col), y: yTop - h, width: w, height: h });
       } catch { skipped++; }
     }
     for (const a of absImages.get(ws.name) || []) {
@@ -363,7 +420,7 @@ export async function renderXlsx({ doc, fonts }, buffer) {
       try {
         const emb = /png/i.test(a.ext) ? await doc.embedPng(a.bytes) : await doc.embedJpg(a.bytes);
         const w = a.w * scale, h = a.h * scale;
-        info.page.drawImage(emb, { x: MARGINS.left + xl, y: info.y - hit.frac * info.h - h, width: w, height: h });
+        info.page.drawImage(emb, { x: left + xl, y: info.y - hit.frac * info.h - h, width: w, height: h });
       } catch { skipped++; }
     }
     if (skipped) warnings.push(`Sheet "${ws.name}": ${skipped} image(s) outside the used range or in an unsupported format were not included.`);
@@ -395,12 +452,12 @@ export async function renderXlsx({ doc, fonts }, buffer) {
       };
       for (const cell of row.cells) {
         const h = rowsH(cell);
-        const x = MARGINS.left + cell.x;
+        const x = left + cell.x;
         if (cell.fill) pg.drawRectangle({ x, y: yTop - h, width: cell.w, height: h, color: hex(cell.fill) });
       }
       for (const cell of row.cells) {
         const h = rowsH(cell);
-        const x = MARGINS.left + cell.x;
+        const x = left + cell.x;
         const edges = { top: [[x, yTop], [x + cell.w, yTop]], bottom: [[x, yTop - h], [x + cell.w, yTop - h]], left: [[x, yTop], [x, yTop - h]], right: [[x + cell.w, yTop], [x + cell.w, yTop - h]] };
         for (const [side, pts] of Object.entries(edges)) {
           const e = cell.bd[side];
@@ -411,26 +468,18 @@ export async function renderXlsx({ doc, fonts }, buffer) {
       for (const cell of row.cells) {
         if (!cell.lines) continue;
         const h = rowsH(cell);
-        const x = MARGINS.left + cell.x;
+        const x = left + cell.x;
         const total = cell.lines.reduce((a, l) => a + l.h, 0);
         const pad = PAD * scale;
         let ty = cell.v === 'top' ? yTop - pad : cell.v === 'center' || cell.v === 'middle' ? yTop - (h - total) / 2 : yTop - h + pad + total;
         const inner = cell.w - 2 * pad - cell.indent;
         for (const line of cell.lines) {
-          const align = cell.h === 'right' ? 'right' : cell.h === 'center' || cell.h === 'centerContinuous' ? 'center' : 'left';
-          drawLine(doc, pg, fonts, line, x + pad + (align === 'left' ? cell.indent : 0), ty - line.h * 0.76, { align, width: inner });
+          drawLine(doc, pg, fb, line, x + pad + cell.indent, ty);
           ty -= line.h;
         }
       }
     }
   }
-}
-
-function cropLine(fonts, run, room, fs) {
-  const fk = (run.b ? 'b' : '') + (run.i ? 'i' : '') || 'r';
-  let t = run.text;
-  while (t.length > 1 && fonts[fk].widthOfTextAtSize(t, fs) > room) t = t.slice(0, -1);
-  return layoutRuns(fonts, [{ ...run, text: t }], 1e6, fs)[0];
 }
 
 function parsePrintTitles(s) {

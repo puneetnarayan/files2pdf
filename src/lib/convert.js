@@ -1,7 +1,6 @@
 // Orchestrates the whole job: convert each file in order, add the clickable index, bookmarks and footers.
 import { PDFName, PDFHexString } from 'pdf-lib';
 import { A4, MARGINS, FOOTER_SIZE, createDoc, hex, addPageLink, tick } from './pdfKit.js';
-import { layoutRuns, drawLine } from './layout.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (d) => `${String(d.getDate()).padStart(2, '0')}-${MONTHS[d.getMonth()]}-${d.getFullYear()}`;
@@ -14,6 +13,15 @@ const IDX_COLS = [
   { key: 'orient', label: 'Orientation', w: 62 },
   { key: 'pages', label: 'Pages', w: 47, right: true },
 ];
+
+const F = (fb, bold = false) => fb.get('carlito', bold, false);
+function put(page, fb, text, x, baseline, { size = 9, bold = false, color = '#000000', align = 'left', width = 0, underline = false } = {}) {
+  const font = F(fb, bold);
+  const w = font.widthOfTextAtSize(text, size);
+  const px = align === 'right' ? x + width - w : x;
+  page.drawText(text, { x: px, y: baseline, size, font, color: hex(color) });
+  if (underline) page.drawLine({ start: { x: px, y: baseline - 1.5 }, end: { x: px + w, y: baseline - 1.5 }, thickness: 0.5, color: hex(color) });
+}
 
 function ellipsize(font, text, size, maxW) {
   if (font.widthOfTextAtSize(text, size) <= maxW) return text;
@@ -43,7 +51,7 @@ function addOutline(doc, items) {
  * onProgress(doneCount, total, currentName)
  */
 export async function convertAll(files, { onProgress = () => {}, outputName = 'Combined.pdf' } = {}) {
-  const { doc, fonts } = await createDoc();
+  const { doc, fb } = await createDoc();
   const results = []; // per file: {name, kind, start, pages, orientation, warnings, error}
   let docxMod = null;
   let xlsxMod = null;
@@ -58,12 +66,12 @@ export async function convertAll(files, { onProgress = () => {}, outputName = 'C
       const buf = await f.file.arrayBuffer();
       if (f.kind === 'docx') {
         docxMod = docxMod || (await import('./docx.js'));
-        const r = await docxMod.renderDocx({ doc, fonts }, buf);
-        rec.orientation = r.landscape ? 'Landscape' : 'Portrait';
+        const r = await docxMod.renderDocx({ doc, fb }, buf);
+        rec.orientation = r.orientation;
         rec.warnings = r.warnings;
       } else {
         xlsxMod = xlsxMod || (await import('./xlsx.js'));
-        const r = await xlsxMod.renderXlsx({ doc, fonts }, buf);
+        const r = await xlsxMod.renderXlsx({ doc, fb }, buf);
         rec.orientation = r.orientation;
         rec.warnings = r.warnings;
       }
@@ -101,18 +109,15 @@ export async function convertAll(files, { onProgress = () => {}, outputName = 'C
   idxPages.forEach((pg, k) => {
     let y = A4[1] - MARGINS.top;
     if (k === 0) {
-      pg.drawText('Index', { x: x0, y: y - 20, size: 20, font: fonts.b, color: hex('#0B0B0B') });
-      pg.drawText(`${ok.length} file${ok.length === 1 ? '' : 's'}  |  ${total - nIdx} page${total - nIdx === 1 ? '' : 's'}  |  ${fmtDate(new Date())}`, {
-        x: x0, y: y - 38, size: 9, font: fonts.r, color: hex('#52514E'),
-      });
+      put(pg, fb, 'Index', x0, y - 20, { size: 20, bold: true, color: '#0B0B0B' });
+      put(pg, fb, `${ok.length} file${ok.length === 1 ? '' : 's'}  |  ${total - nIdx} page${total - nIdx === 1 ? '' : 's'}  |  ${fmtDate(new Date())}`, x0, y - 38, { size: 9, color: '#52514E' });
       y -= IDX.titleBlock;
     }
     // header row
     pg.drawRectangle({ x: x0, y: y - IDX.headH, width: tableW, height: IDX.headH, color: hex('#F4B084'), borderColor: hex('#8C8C8C'), borderWidth: 0.5 });
     let cx = x0;
     for (const c of IDX_COLS) {
-      const t = layoutRuns(fonts, [{ text: c.label, b: true }], c.w, IDX.size)[0];
-      drawLine(doc, pg, fonts, t, cx + 5, y - IDX.headH / 2 - IDX.size * 0.35, { align: c.right ? 'right' : 'left', width: c.w - 10 });
+      put(pg, fb, c.label, cx + 5, y - IDX.headH / 2 - IDX.size * 0.35, { size: IDX.size, bold: true, align: c.right ? 'right' : 'left', width: c.w - 10 });
       cx += c.w;
     }
     y -= IDX.headH;
@@ -123,7 +128,7 @@ export async function convertAll(files, { onProgress = () => {}, outputName = 'C
       const last = r.start + r.pages;
       const cells = {
         n: String(cursor + 1),
-        name: ellipsize(fonts.r, r.name, IDX.size, IDX_COLS[1].w - 10),
+        name: ellipsize(F(fb), r.name, IDX.size, IDX_COLS[1].w - 10),
         type: r.kind === 'docx' ? 'Word' : 'Excel',
         orient: r.orientation,
         pages: first === last ? `${first}` : `${first} - ${last}`,
@@ -132,8 +137,7 @@ export async function convertAll(files, { onProgress = () => {}, outputName = 'C
       cx = x0;
       for (const c of IDX_COLS) {
         const isLink = c.key === 'name';
-        const line = layoutRuns(fonts, [{ text: cells[c.key], color: isLink ? '#1F4E96' : null, u: isLink }], c.w, IDX.size)[0];
-        drawLine(doc, pg, fonts, line, cx + 5, y - IDX.rowH / 2 - IDX.size * 0.35, { align: c.right ? 'right' : 'left', width: c.w - 10 });
+        put(pg, fb, cells[c.key], cx + 5, y - IDX.rowH / 2 - IDX.size * 0.35, { size: IDX.size, color: isLink ? '#1F4E96' : '#000000', underline: isLink, align: c.right ? 'right' : 'left', width: c.w - 10 });
         cx += c.w;
       }
       addPageLink(doc, pg, [x0, y - IDX.rowH, x0 + tableW, y], doc.getPage(r.start));
@@ -152,18 +156,18 @@ export async function convertAll(files, { onProgress = () => {}, outputName = 'C
     const { width } = pg.getSize();
     const right = width - MARGINS.right;
     const pageTxt = `Page ${p + 1} of ${total}`;
-    const pw = fonts.r.widthOfTextAtSize(pageTxt, FOOTER_SIZE);
+    const pw = F(fb).widthOfTextAtSize(pageTxt, FOOTER_SIZE);
     const gap = 14;
     const maxName = (width - MARGINS.left - MARGINS.right) * 0.62;
-    const name = ellipsize(fonts.r, labelFor[p], FOOTER_SIZE, maxName);
-    const nw = fonts.r.widthOfTextAtSize(name, FOOTER_SIZE);
+    const name = ellipsize(F(fb), labelFor[p], FOOTER_SIZE, maxName);
+    const nw = F(fb).widthOfTextAtSize(name, FOOTER_SIZE);
     const base = 24;
-    pg.drawText(pageTxt, { x: right - pw, y: base, size: FOOTER_SIZE, font: fonts.r, color: hex('#444444') });
-    pg.drawText(name, { x: right - pw - gap - nw, y: base, size: FOOTER_SIZE, font: fonts.r, color: hex('#444444') });
+    pg.drawText(pageTxt, { x: right - pw, y: base, size: FOOTER_SIZE, font: F(fb), color: hex('#444444') });
+    pg.drawText(name, { x: right - pw - gap - nw, y: base, size: FOOTER_SIZE, font: F(fb), color: hex('#444444') });
     if (p >= nIdx) {
       const t = 'Back to index';
-      const tw = fonts.r.widthOfTextAtSize(t, FOOTER_SIZE);
-      pg.drawText(t, { x: MARGINS.left, y: base, size: FOOTER_SIZE, font: fonts.r, color: hex('#1F4E96') });
+      const tw = F(fb).widthOfTextAtSize(t, FOOTER_SIZE);
+      pg.drawText(t, { x: MARGINS.left, y: base, size: FOOTER_SIZE, font: F(fb), color: hex('#1F4E96') });
       addPageLink(doc, pg, [MARGINS.left, base - 2, MARGINS.left + tw, base + FOOTER_SIZE + 1], idxPages[0]);
     }
   });
