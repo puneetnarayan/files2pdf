@@ -16,6 +16,12 @@ const I = {
   dl: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4|M7 10l5 5 5-5|M12 15V3',
 };
 
+// Newest first. Tabs show what each version contains; the app itself always runs the latest.
+const VERSIONS = [
+  { v: 'v1.1', notes: ['Vendor folders: up to 7 vendors, "Master" in file names replaced per vendor', 'One BHQ_foldername_vendor folder per vendor with its combined indexed PDF (saved to a chosen folder in Chrome/Edge, else ZIP)', 'Native-fidelity Word and Excel layout, min 0.65 in margins', 'Back to index at top right; footer with file name left and page x of y right', 'Font shrunk slightly to avoid a trailing blank page'] },
+  { v: 'v1.0', notes: ['Drag and drop .docx and .xlsx, reorder, one combined PDF', 'Clickable index, bookmarks, per-page Back to index link'] },
+];
+
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || '');
   const [nav, setNav] = useState('convert');
@@ -157,7 +163,11 @@ export default function App() {
           <button className={nav === 'help' ? 'active' : ''} onClick={() => setNav('help')}><Icon d={I.help} /> How it works</button>
         </nav>
         <div className="section">Versions</div>
-        <div className="vtabs"><button className="active">v1.0 <em>latest</em></button></div>
+        <div className="vtabs">
+          {VERSIONS.map((x, i) => (
+            <button key={x.v} className={nav === x.v ? 'active' : ''} onClick={() => setNav(x.v)}>{x.v} {i === 0 && <em>latest</em>}</button>
+          ))}
+        </div>
         <div className="spacer" />
         <button className="ghost" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon d={I.sun} /> {theme === 'dark' ? 'Light' : 'Dark'} mode</button>
       </aside>
@@ -167,7 +177,7 @@ export default function App() {
         onDragLeave={(e) => { if (e.currentTarget === e.target) setFileHover(false); }}
         onDrop={onZoneDrop}
       >
-        {nav === 'help' ? <Help /> : (
+        {nav === 'help' ? <Help /> : VERSIONS.some((x) => x.v === nav) ? <VersionNotes ver={VERSIONS.find((x) => x.v === nav)} onOpen={() => setNav('convert')} /> : (
           <div className="content">
             <header><h1>Convert</h1><span className="crumb">Drop files, set the order, get one indexed PDF</span></header>
 
@@ -310,6 +320,18 @@ function PackResult({ res }) {
           return <tr key={p.dir} className={!p.bytes || bad.length ? 'bad' : ''}><td>{p.dir}/{p.fileName}</td><td>{p.bytes ? p.totalPages : '-'}</td><td>{!p.bytes ? 'Nothing converted' : bad.length ? `${bad.length} file(s) failed: ${bad.map((r) => r.name).join(', ')}` : 'OK'}</td></tr>;
         })}</tbody>
       </table>
+    </div>
+  );
+}
+
+function VersionNotes({ ver, onOpen }) {
+  return (
+    <div className="content narrow">
+      <header><h1>{ver.v}</h1><span className="crumb">What this version added</span></header>
+      <section className="card pad prose">
+        <ul>{ver.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+        <button className="pastel blue" onClick={onOpen}>Back to Convert</button>
+      </section>
     </div>
   );
 }
