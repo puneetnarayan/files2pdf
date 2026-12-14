@@ -33,6 +33,7 @@ export async function buildPacks({ items, folder, vendors, onProgress }) {
     const named = items.map((x) => ({ ...x, name: replaceMaster(x.name, vendor) }));
     const r = await convertAll(named, {
       outputName: dir + '.pdf',
+      listingTitle: `Listing for BHQ ${safeName(folder)} ${safeName(vendor)} mandatory files`,
       onProgress: (done, total, n) => onProgress(v, vendors.length, vendor, done, total, n),
     });
     packs.push({ vendor, dir, fileName: dir + '.pdf', ...r });

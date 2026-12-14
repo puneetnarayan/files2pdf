@@ -5,20 +5,18 @@ import { A4, MARGINS, MIN_MARGIN, FOOTER_SIZE, createDoc, hex, addPageLink, tick
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (d) => `${String(d.getDate()).padStart(2, '0')}-${MONTHS[d.getMonth()]}-${d.getFullYear()}`;
 
-const IDX = { rowH: 20, headH: 22, titleBlock: 64, size: 9 };
+const IDX = { rowH: 20, headH: 22, titleBlock: 84, size: 9 };
 const IDX_COLS = [
   { key: 'n', label: '#', w: 26 },
-  { key: 'name', label: 'File', w: 306 },
-  { key: 'type', label: 'Type', w: 42 },
-  { key: 'orient', label: 'Orientation', w: 62 },
-  { key: 'pages', label: 'Pages', w: 47, right: true },
+  { key: 'name', label: 'File', w: 400 },
+  { key: 'pages', label: 'Pages', w: 50, right: true },
 ];
 
 const F = (fb, bold = false) => fb.get('carlito', bold, false);
 function put(page, fb, text, x, baseline, { size = 9, bold = false, color = '#000000', align = 'left', width = 0, underline = false } = {}) {
   const font = F(fb, bold);
   const w = font.widthOfTextAtSize(text, size);
-  const px = align === 'right' ? x + width - w : x;
+  const px = align === 'right' ? x + width - w : align === 'center' ? x + (width - w) / 2 : x;
   page.drawText(text, { x: px, y: baseline, size, font, color: hex(color) });
   if (underline) page.drawLine({ start: { x: px, y: baseline - 1.5 }, end: { x: px + w, y: baseline - 1.5 }, thickness: 0.5, color: hex(color) });
 }
@@ -50,7 +48,7 @@ function addOutline(doc, items) {
  * files: [{ id, name, kind: 'docx' | 'xlsx', file: File }] in the desired order.
  * onProgress(doneCount, total, currentName)
  */
-export async function convertAll(files, { onProgress = () => {}, outputName = 'Combined.pdf' } = {}) {
+export async function convertAll(files, { onProgress = () => {}, outputName = 'Combined.pdf', listingTitle = '' } = {}) {
   const { doc, fb } = await createDoc();
   const results = []; // per file: {name, kind, start, pages, orientation, warnings, error}
   let docxMod = null;
@@ -109,8 +107,13 @@ export async function convertAll(files, { onProgress = () => {}, outputName = 'C
   idxPages.forEach((pg, k) => {
     let y = A4[1] - MARGINS.top;
     if (k === 0) {
-      put(pg, fb, 'Index', x0, y - 20, { size: 20, bold: true, color: '#0B0B0B' });
-      put(pg, fb, `${ok.length} file${ok.length === 1 ? '' : 's'}  |  ${total - nIdx} page${total - nIdx === 1 ? '' : 's'}  |  ${fmtDate(new Date())}`, x0, y - 38, { size: 9, color: '#52514E' });
+      let ty = y;
+      if (listingTitle) {
+        put(pg, fb, ellipsize(F(fb, true), listingTitle, 12, tableW), x0, ty - 12, { size: 12, bold: true, color: '#0B0B0B', align: 'center', width: tableW });
+        ty -= 22;
+      }
+      put(pg, fb, 'Index', x0, ty - 20, { size: 20, bold: true, color: '#0B0B0B', align: 'center', width: tableW });
+      put(pg, fb, `${ok.length} file${ok.length === 1 ? '' : 's'}  |  ${total - nIdx} page${total - nIdx === 1 ? '' : 's'}  |  ${fmtDate(new Date())}`, x0, ty - 38, { size: 9, color: '#52514E', align: 'center', width: tableW });
       y -= IDX.titleBlock;
     }
     // header row
@@ -129,8 +132,6 @@ export async function convertAll(files, { onProgress = () => {}, outputName = 'C
       const cells = {
         n: String(cursor + 1),
         name: ellipsize(F(fb), r.name, IDX.size, IDX_COLS[1].w - 10),
-        type: r.kind === 'docx' ? 'Word' : 'Excel',
-        orient: r.orientation,
         pages: first === last ? `${first}` : `${first} - ${last}`,
       };
       pg.drawRectangle({ x: x0, y: y - IDX.rowH, width: tableW, height: IDX.rowH, color: n % 2 ? hex('#EEF3F9') : undefined, borderColor: hex('#B7B7B7'), borderWidth: 0.5 });
